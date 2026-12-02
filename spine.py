@@ -1,34 +1,13 @@
 
-"""
-Speecify Clone - NO GRADIO VERSION
-Runs on Windows with just Python - uses built-in tkinter for UI
-Install only: pip install edge-tts
+# Speecify Clone - WEB VERSION for Render
+# Run locally: pip install flask edge-tts  then  python speecify.py  then open http://127.0.0.1:5000
+# On Render: Build: pip install -r requirements.txt  Start: gunicorn speecify:app --bind 0.0.0.0:$PORT
+import os, asyncio, secrets
+from flask import Flask, request, render_template_string, send_from_directory, redirect
 
-Run: python app.py
-Double-click also works!
-"""
-import asyncio
-import tkinter as tk
-from tkinter import ttk, filedialog, messagebox, scrolledtext
-import threading
-import os
-import sys
-import subprocess
-
-def ensure_edge_tts():
-    try:
-        import edge_tts
-        return True
-    except ImportError:
-        print("Installing edge-tts... please wait")
-        subprocess.check_call([sys.executable, "-m", "pip", "install", "edge-tts"])
-        return True
-
-async def do_tts(text, voice_id, rate, pitch, out):
-    import edge_tts
-    comm = edge_tts.Communicate(text, voice_id, rate=rate, pitch=pitch)
-    await comm.save(out)
-    return out
+app = Flask(__name__)
+BASE = os.path.dirname(os.path.abspath(__file__))
+OUT = os.path.join(BASE, "audio"); os.makedirs(OUT, exist_ok=True)
 
 VOICES = {
     "Jenny - Warm Female (US)": "en-US-JennyNeural",
@@ -43,101 +22,48 @@ VOICES = {
     "Eric - Narrator": "en-US-EricNeural",
 }
 
-class App:
-    def __init__(self, root):
-        root.title("Speecify Clone - Read Text In Your Voices")
-        root.geometry("800x700")
-        root.configure(bg="#111827")
-        self.root = root
-        style = ttk.Style()
-        style.theme_use("clam")
+HTML = """<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Speecify Clone</title>
+<style>body{font-family:system-ui;background:#111827;color:#fff;margin:0;padding:18px} .box{background:#1f2937;border:1px solid #374151;border-radius:16px;padding:20px;max-width:700px;margin:0 auto}
+textarea,select,input{width:100%;padding:11px;border-radius:10px;border:1px solid #4b5563;background:#111;color:#fff;margin:6px 0;box-sizing:border-box}
+button{background:#d7ff3f;border:0;padding:14px;border-radius:12px;font-weight:800;width:100%;cursor:pointer;color:#000;font-size:16px}
+a{color:#d7ff3f} .msg{background:#374151;padding:10px;border-radius:10px}</style></head><body>
+<div class='box'><h1>🎙️ Speecify Clone</h1><p>Paste text -> Pick voice -> Generate MP3</p>
+{% if msg %}<p class='msg'>{{msg}}</p>{% endif %}
+{% if audio %}<audio controls src='/audio/{{audio}}' style='width:100%'></audio><p><a href='/audio/{{audio}}' download>⬇️ Download MP3</a></p>{% endif %}
+<form method='post' action='/generate'>
+<label>Text to read:</label><textarea name='text' rows='8' placeholder='Paste your script here...' required>{{text}}</textarea>
+<label>Voice:</label><select name='voice'>{% for label in voices %}<option value='{{label}}' {% if label==sel %}selected{% endif %}>{{label}}</option>{% endfor %}</select>
+<label>Speed: <input name='rate' value='+0%' placeholder='+0% / +20% / -10%'></label>
+<label>Pitch: <input name='pitch' value='+0Hz' placeholder='+0Hz / +5Hz'></label>
+<button>🎙️ Generate MP3</button></form>
+<p><small>Same voices as your desktop version. Now works on Render / in browser.</small></p></div></body></html>"""
 
-        # Title
-        tk.Label(root, text="🎙️ Speecify Clone", font=("Arial", 22, "bold"), bg="#111827", fg="white").pack(pady=10)
-        tk.Label(root, text="Paste text -> Pick voice -> Generate MP3", bg="#111827", fg="#9CA3AF").pack()
+async def make_tts(text, voice_id, rate, pitch, out):
+    import edge_tts
+    comm = edge_tts.Communicate(text, voice_id, rate=rate, pitch=pitch)
+    await comm.save(out)
+    return out
 
-        # Text box
-        tk.Label(root, text="Text to read:", bg="#111827", fg="white", anchor="w").pack(fill="x", padx=20)
-        self.txt = scrolledtext.ScrolledText(root, height=12, font=("Arial", 11), bg="white")
-        self.txt.pack(fill="x", padx=20, pady=5)
-        self.txt.insert("1.0", "Hello! This is your Speecify clone. Paste any book, script, or article here and I will read it in the voice you pick.")
+@app.route('/')
+def index():
+    return render_template_string(HTML, voices=list(VOICES.keys()), sel="Jenny - Warm Female (US)", text="", msg=request.args.get('msg',''), audio=request.args.get('audio',''))
+@app.route('/generate', methods=['POST'])
+def generate():
+    text = (request.form.get('text') or '').strip()
+    if not text: return redirect('/?msg=Type some text first')
+    label = request.form.get('voice') or "Jenny - Warm Female (US)"
+    voice_id = VOICES.get(label, "en-US-JennyNeural")
+    rate = request.form.get('rate') or '+0%'
+    pitch = request.form.get('pitch') or '+0Hz'
+    fname = secrets.token_hex(6) + ".mp3"
+    out = os.path.join(OUT, fname)
+    try:
+        asyncio.run(make_tts(text, voice_id, rate, pitch, out))
+    except Exception as e:
+        return redirect(f'/?msg=Error: {e}')
+    return render_template_string(HTML, voices=list(VOICES.keys()), sel=label, text=text, msg="✅ Generated!", audio=fname)
+@app.route('/audio/<name>')
+def audio(name): return send_from_directory(OUT, name, as_attachment=False)
 
-        # Controls row
-        frm = tk.Frame(root, bg="#111827")
-        frm.pack(fill="x", padx=20, pady=10)
-
-        tk.Label(frm, text="Voice:", bg="#111827", fg="white").grid(row=0, column=0, sticky="w")
-        self.voice_var = tk.StringVar(value=list(VOICES.keys())[0])
-        self.voice_combo = ttk.Combobox(frm, textvariable=self.voice_var, values=list(VOICES.keys()), width=35, state="readonly")
-        self.voice_combo.grid(row=0, column=1, padx=5)
-
-        tk.Label(frm, text="Speed:", bg="#111827", fg="white").grid(row=1, column=0, sticky="w", pady=8)
-        self.speed_var = tk.StringVar(value="+0%")
-        ttk.Combobox(frm, textvariable=self.speed_var, values=["-30%","-20%","-10%","+0%","+10%","+20%","+30%"], width=10, state="readonly").grid(row=1, column=1, sticky="w", padx=5)
-
-        tk.Label(frm, text="Pitch:", bg="#111827", fg="white").grid(row=1, column=2, sticky="w", padx=10)
-        self.pitch_var = tk.StringVar(value="+0Hz")
-        ttk.Combobox(frm, textvariable=self.pitch_var, values=["-10Hz","-5Hz","+0Hz","+5Hz","+10Hz"], width=10, state="readonly").grid(row=1, column=3, sticky="w", padx=5)
-
-        # Buttons
-        btn_frm = tk.Frame(root, bg="#111827")
-        btn_frm.pack(pady=10)
-        tk.Button(btn_frm, text="📂 Open .txt / .pdf", command=self.open_file, bg="#374151", fg="white", font=("Arial", 11), padx=15, pady=8).pack(side="left", padx=5)
-        tk.Button(btn_frm, text="🔊 GENERATE & PLAY", command=self.generate, bg="#8B5CF6", fg="white", font=("Arial", 12, "bold"), padx=20, pady=10).pack(side="left", padx=5)
-
-        self.status = tk.Label(root, text="Ready. Click GENERATE.", bg="#111827", fg="#A78BFA", font=("Arial", 11))
-        self.status.pack(pady=5)
-
-        tk.Label(root, text="HOW TO GET YOUR OWN VOICE:\n1. Record 30 sec of you talking clearly on your phone\n2. Go to elevenlabs.io > Voice Lab > Instant Voice Clone\n3. Upload sample, copy Voice ID - or tell me and I'll add it to this app for you.", bg="#1F2937", fg="white", justify="left", font=("Arial", 10)).pack(fill="x", padx=20, pady=10)
-
-        tk.Label(root, text="FIX IF YOU SEE 'No module named edge-tts':\nRun this in CMD:  pip install edge-tts", bg="#111827", fg="#FBBF24", font=("Arial", 10, "bold")).pack(pady=5)
-
-    def open_file(self):
-        path = filedialog.askopenfilename(filetypes=[("Text/PDF", "*.txt *.pdf"), ("All", "*.*")])
-        if not path: return
-        try:
-            if path.lower().endswith(".pdf"):
-                try:
-                    import fitz
-                    doc = fitz.open(path)
-                    text = "\n".join([p.get_text() for p in doc])
-                except ImportError:
-                    messagebox.showinfo("Need PyMuPDF", "Run: pip install PyMuPDF")
-                    return
-            else:
-                text = open(path, encoding="utf-8", errors="ignore").read()
-            self.txt.delete("1.0", tk.END)
-            self.txt.insert("1.0", text)
-            self.status.config(text=f"Loaded: {path}")
-        except Exception as e:
-            messagebox.showerror("Error", str(e))
-
-    def generate(self):
-        text = self.txt.get("1.0", tk.END).strip()
-        if not text:
-            messagebox.showwarning("Empty", "Paste some text first!")
-            return
-        # split long text - edge-tts limit
-        if len(text) > 8000:
-            text = text[:8000]
-            messagebox.showinfo("Long text", "Trimmed to first 8000 chars for this demo. Split your book into chapters.")
-        self.status.config(text="Generating... please wait...")
-        threading.Thread(target=self._run, args=(text,), daemon=True).start()
-
-    def _run(self, text):
-        try:
-            ensure_edge_tts()
-            voice_id = VOICES[self.voice_var.get()]
-            out = os.path.join(os.path.expanduser("~"), "Downloads", "speecify_output.mp3")
-            asyncio.run(do_tts(text, voice_id, self.speed_var.get(), self.pitch_var.get(), out))
-            self.root.after(0, lambda: self.status.config(text=f"Done! Saved to Downloads/speecify_output.mp3"))
-            self.root.after(0, lambda: messagebox.showinfo("Done!", f"Saved to:\n{out}\n\nIt will open and play now."))
-            os.startfile(out)
-        except Exception as e:
-            self.root.after(0, lambda: messagebox.showerror("Error", f"{e}\n\nFix: Run in CMD: pip install edge-tts"))
-            self.root.after(0, lambda: self.status.config(text=f"Error: {e}"))
-
-if __name__ == "__main__":
-    root = tk.Tk()
-    App(root)
-    root.mainloop()
+if __name__=="__main__":
+    port=int(os.environ.get("PORT",5000)); print(f"Speecify web at http://127.0.0.1:{port}"); app.run(host="0.0.0.0", port=port, debug=False)
